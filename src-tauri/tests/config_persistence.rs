@@ -93,6 +93,36 @@ fn manual_hosts_survive_restart() {
 }
 
 #[test]
+fn login_name_survives_restart_and_can_be_changed() {
+    let dir = TempDir::new("login-name");
+    let id = {
+        let mut store = JsonHostStore::open(&dir);
+        store
+            .add(NewManualHost {
+                name: "lab".to_string(),
+                host: "192.0.2.10".to_string(),
+                user: None,
+                port: None,
+                key: None,
+            })
+            .unwrap()
+            .id
+    };
+    {
+        let mut store = JsonHostStore::open(&dir);
+        let updated = store.update_user(&id, Some("example-user".to_string())).unwrap();
+        assert_eq!(updated.user.as_deref(), Some("example-user"));
+    }
+    let mut store = JsonHostStore::open(&dir);
+    assert_eq!(store.list()[0].user.as_deref(), Some("example-user"));
+    let cleared = store.update_user(&id, None).unwrap();
+    assert_eq!(cleared.user, None);
+    let text = fs::read_to_string(dir.join("config.json")).unwrap();
+    assert!(!text.contains("example-user"), "{text}");
+    assert!(!text.contains("mac-account") && !text.contains("windows-account"), "{text}");
+}
+
+#[test]
 fn ids_stay_unique_after_restart() {
     let dir = TempDir::new("ids");
     let first = {

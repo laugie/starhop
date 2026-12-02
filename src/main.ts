@@ -8,6 +8,7 @@ import {
   listHosts,
   removeManualHost,
   sshConfigHosts,
+  updateManualHost,
   type HostEntry,
   type ListHostsResponse,
 } from "./hosts.ts";
@@ -20,7 +21,7 @@ import { PRESENCE_INTERVAL_MS, applyPresence, connectedDevices, type DevicePrese
 import { renderTopology, syncDeviceOpenState } from "./topology-view.ts";
 import { mountTerminal, type TerminalHost } from "./terminal.ts";
 import { mountTabBar, toolButton, type TabBar } from "./tab-bar.ts";
-import { closeSession, sshTargetOf } from "./session.ts";
+import { closeSession, savedServerNeedsLoginName, sshTargetOf } from "./session.ts";
 import { AutoBeautify, reportMessage, type ShellTarget } from "./remote-shell.ts";
 import { runRemoteShell } from "./remote-shell-api.ts";
 import { onNativeDrag } from "./sftp-api.ts";
@@ -92,6 +93,8 @@ form.className = "form";
 const nameInput = field(form, t("name"), "name", "text", true);
 const hostInput = field(form, t("host"), "host", "text", true);
 const userInput = field(form, t("user"), "user", "text", false);
+userInput.placeholder = t("userPlaceholder");
+userInput.title = t("userTitle");
 const portInput = field(form, t("port"), "port", "number", false);
 portInput.placeholder = t("portDefault");
 portInput.title = t("portTitle");
@@ -526,7 +529,8 @@ async function importSelected(): Promise<void> {
   const failed: string[] = [];
   for (const alias of chosen) {
     try {
-      // Connect by alias: ssh applies HostName, User, Port and keys itself.
+      // Name and host are the alias. Port, keys and jump hosts stay in ssh config.
+      // The login name is that config's User until one is saved on the server.
       await addManualHost({ name: alias, host: alias, user: null, port: null });
     } catch (err) {
       failed.push(t("importFailedItem", { alias, error: errorText(err) }));
@@ -1099,7 +1103,7 @@ function renderHost(host: HostEntry): HTMLLIElement {
   }
   item.addEventListener("click", (event) => {
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest("[data-action='remove']")) {
+    if (target instanceof HTMLElement && target.closest("[data-action='remove'], [data-action='edit-user'], .user-editor")) {
       return;
     }
     void connectHost(host);
@@ -1121,6 +1125,24 @@ function renderHost(host: HostEntry): HTMLLIElement {
     const keyTag = el("span", "tag");
     keyTag.textContent = t("keyTag");
     meta.append(keyTag);
+  }
+  if (savedServerNeedsLoginName(host)) {
+    const missing = el("span", "tag tag-warn");
+    missing.textContent = t("userMissing");
+    missing.title = t("userHint");
+    meta.append(missing);
+  }
+  if (host.source === "manual" || host.source === "tailscale+manual") {
+    const editUser = document.createElement("button");
+    editUser.type = "button";
+    editUser.className = "button ghost";
+    editUser.dataset.action = "edit-user";
+    editUser.textContent = host.user ? t("editUser") : t("setUser");
+    editUser.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleUserEditor(item, host);
+    });
+    meta.append(editUser);
   }
 
   const connect = document.createElement("button");
@@ -1144,6 +1166,58 @@ function renderHost(host: HostEntry): HTMLLIElement {
 
   item.append(main, meta);
   return item;
+}
+
+function toggleUserEditor(item: HTMLLIElement, host: HostEntry): void {
+  const existing = item.querySelector(".user-editor");
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  const form = document.createElement("form");
+  form.className = "user-editor";
+  form.dataset.action = "edit-user";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = host.user ?? "";
+  input.placeholder = t("userPlaceholder");
+  input.title = t("userHint");
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", t("user"));
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.className = "button";
+  save.textContent = t("saveUser");
+  const error = el("p", "form-error");
+  error.setAttribute("role", "alert");
+  form.append(input, save, error);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const entered = input.value.trim();
+    void saveLoginName(host.id, entered === "" ? null : entered, save, error);
+  });
+  item.append(form);
+  input.focus();
+  input.select();
+}
+
+async function saveLoginName(
+  id: string,
+  user: string | null,
+  button: HTMLButtonElement,
+  error: HTMLElement,
+): Promise<void> {
+  error.textContent = "";
+  button.disabled = true;
+  try {
+    await updateManualHost(id, user);
+    await refreshHosts();
+  } catch (err) {
+    error.textContent = errorText(err);
+    button.disabled = false;
+  }
 }
 
 async function onRemove(id: string): Promise<void> {

@@ -33,6 +33,8 @@ pub trait HostStore {
     fn list(&self) -> Vec<ManualHost>;
     fn add(&mut self, host: NewManualHost) -> Result<ManualHost, String>;
     fn remove(&mut self, id: &str) -> Result<(), String>;
+    /// Replace the saved SSH login name. `None` clears it.
+    fn update_user(&mut self, id: &str, user: Option<String>) -> Result<ManualHost, String>;
 }
 
 /// Process-local store. Dropping it drops every manual server.
@@ -77,6 +79,16 @@ impl HostStore for MemoryHostStore {
             Ok(())
         }
     }
+
+    fn update_user(&mut self, id: &str, user: Option<String>) -> Result<ManualHost, String> {
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|host| host.id == id)
+            .ok_or_else(|| tr!("未找到该服务器", "Server not found"))?;
+        host.user = user;
+        Ok(host.clone())
+    }
 }
 
 const NAME_MAX_CHARS: usize = 64;
@@ -109,21 +121,7 @@ pub fn validate_manual_input(
         return Err(tr!("主机不能包含空格", "Host cannot contain spaces"));
     }
 
-    let user = match user {
-        None => None,
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.starts_with('-') {
-                return Err(tr!("用户名不能以 - 开头", "User name cannot start with -"));
-            } else if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(tr!("用户名不能包含空格", "User name cannot contain spaces"));
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-    };
+    let user = normalize_user(user)?;
 
     let port = match port {
         None => None,
@@ -143,6 +141,25 @@ pub fn validate_manual_input(
         port,
         key: None,
     })
+}
+
+/// SSH login name for one saved server. Blank means "no name stored".
+pub fn normalize_user(user: Option<&str>) -> Result<Option<String>, String> {
+    match user {
+        None => Ok(None),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.starts_with('-') {
+                Err(tr!("用户名不能以 - 开头", "User name cannot start with -"))
+            } else if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                Err(tr!("用户名不能包含空格", "User name cannot contain spaces"))
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -258,6 +275,32 @@ mod tests {
 
         let fresh = MemoryHostStore::new();
         assert!(fresh.list().is_empty());
+    }
+
+    #[test]
+    fn saved_login_name_can_be_set_and_cleared() {
+        let mut store = MemoryHostStore::new();
+        let added = store
+            .add(validate_manual_input("lab", "192.0.2.10", None, None).unwrap())
+            .unwrap();
+        assert_eq!(added.user, None);
+        let updated = store
+            .update_user(&added.id, normalize_user(Some(" example-user ")).unwrap())
+            .unwrap();
+        assert_eq!(updated.user.as_deref(), Some("example-user"));
+        assert_eq!(store.list()[0].user.as_deref(), Some("example-user"));
+        let cleared = store.update_user(&added.id, None).unwrap();
+        assert_eq!(cleared.user, None);
+        assert_eq!(
+            store
+                .update_user("manual-9", Some("example-user".to_string()))
+                .unwrap_err(),
+            "未找到该服务器"
+        );
+        assert_eq!(
+            normalize_user(Some("example user")).unwrap_err(),
+            "用户名不能包含空格"
+        );
     }
 
     #[test]

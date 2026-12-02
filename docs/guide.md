@@ -69,6 +69,8 @@ A manual server has a name, a host, and an optional user, port and private key. 
 
 If you leave the port empty, ssh chooses it: 22, or the `Port` from `~/.ssh/config`.
 
+The user is the login name on that server. Starhop saves it and sends it every time you connect, on macOS and on Windows. Set it in the add form, or later with "Set login name" or "Edit login name" on the server's row. When the row has no login name, Starhop uses the `User` from `~/.ssh/config` for that host. When that is missing too, connecting stops and the page asks you to set a login name.
+
 #### Paste an ssh command
 
 The add form has a "Paste an ssh command" box. Paste a command or an address and click the fill-in button. The form fills in the name, host, user and port. Check them, then click the add button.
@@ -91,7 +93,7 @@ Accepted forms:
 
 - Patterns that contain `*`, `?` or `!` are skipped. `Match` blocks are skipped.
 - Aliases you have already added are not listed again.
-- Tick the aliases you want and click the import button. Each alias becomes a manual server whose name and host are both the alias. No user or port is saved, so ssh still applies the `HostName`, `User`, `Port`, keys and jump hosts from your ssh config.
+- Tick the aliases you want and click the import button. Each alias becomes a manual server whose name and host are both the alias. No user or port is stored, so `HostName`, `Port`, keys and jump hosts still come from your ssh config. A `User` in that config is the login name. Saving a login name on the server afterwards uses that saved name on every connect.
 - The app only reads your ssh config. It never changes it.
 
 ### Welcome screen

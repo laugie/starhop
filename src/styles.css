@@ -466,6 +466,7 @@ body {
 
 .host {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -557,6 +558,45 @@ body {
 .tag.mobile {
   border-color: var(--success);
   color: var(--success);
+}
+
+.tag.tag-warn {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.user-editor {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.user-editor input {
+  flex: 1 1 160px;
+  min-height: 32px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  font: inherit;
+}
+
+.user-editor input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.user-editor .form-error {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+.user-editor .form-error:empty {
+  display: none;
 }
 
 .topology-hint {

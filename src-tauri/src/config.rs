@@ -697,7 +697,10 @@ impl JsonHostStore {
     }
 
     pub fn login_lock_view(&self) -> LoginLockView {
-        let notice = self.config.notice.map(|notice| notice.message().to_string());
+        let notice = self
+            .config
+            .notice
+            .map(|notice| notice.message().to_string());
         let message = if self.config.read_only {
             self.config.write_error.map(WriteError::message).or(notice)
         } else {
@@ -776,7 +779,11 @@ impl JsonHostStore {
     /// Save a theme and/or font. `None` keeps the current value; a default
     /// removes the field so the file is as before. An unknown id rejects the
     /// whole call.
-    pub fn set_appearance(&mut self, theme: Option<&str>, font: Option<&str>) -> Result<(), String> {
+    pub fn set_appearance(
+        &mut self,
+        theme: Option<&str>,
+        font: Option<&str>,
+    ) -> Result<(), String> {
         if theme.is_some_and(|id| !TERMINAL_THEMES.contains(&id)) {
             return Err(crate::tr!("配色无效", "Unknown color theme"));
         }
@@ -879,10 +886,43 @@ impl JsonHostStore {
         Ok(stored)
     }
 
+    /// One saved server, if `id` is still in the file.
+    pub fn get(&self, id: &str) -> Option<ManualHost> {
+        self.config
+            .manual_hosts
+            .iter()
+            .find(|host| host.id == id)
+            .cloned()
+    }
+
+    /// Replace the SSH login name on a saved server and write `config.json`.
+    /// `None` clears the name. Other fields, including the key, stay as they are.
+    pub fn update_user(&mut self, id: &str, user: Option<String>) -> Result<ManualHost, String> {
+        self.ensure_writable()?;
+        if !self.config.manual_hosts.iter().any(|host| host.id == id) {
+            return Err(crate::tr!("未找到该服务器", "Server not found"));
+        }
+        let mut next = self.config.clone();
+        let Some(host) = next.manual_hosts.iter_mut().find(|host| host.id == id) else {
+            return Err(crate::tr!("未找到该服务器", "Server not found"));
+        };
+        host.user = user;
+        let stored = host.clone();
+        next.version = CONFIG_VERSION;
+        self.persist(&next)?;
+        self.config = next;
+        Ok(stored)
+    }
+
     /// Drop a manual server and, once the config is saved, its key file.
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
         self.ensure_writable()?;
-        let Some(removed) = self.config.manual_hosts.iter().find(|host| host.id == id).cloned()
+        let Some(removed) = self
+            .config
+            .manual_hosts
+            .iter()
+            .find(|host| host.id == id)
+            .cloned()
         else {
             return Err(crate::tr!("未找到该服务器", "Server not found"));
         };
@@ -922,7 +962,11 @@ impl JsonHostStore {
 
     fn ensure_writable(&self) -> Result<(), String> {
         if self.config.read_only {
-            Err(self.config.write_error.unwrap_or(WriteError::Save).message())
+            Err(self
+                .config
+                .write_error
+                .unwrap_or(WriteError::Save)
+                .message())
         } else {
             Ok(())
         }
@@ -954,6 +998,10 @@ impl HostStore for JsonHostStore {
 
     fn remove(&mut self, id: &str) -> Result<(), String> {
         JsonHostStore::remove(self, id)
+    }
+
+    fn update_user(&mut self, id: &str, user: Option<String>) -> Result<ManualHost, String> {
+        JsonHostStore::update_user(self, id, user)
     }
 }
 

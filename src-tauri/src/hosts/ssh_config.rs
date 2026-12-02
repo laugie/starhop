@@ -1,8 +1,10 @@
-//! Host aliases from the user's `~/.ssh/config`, for "import from ssh config".
+//! Host aliases from the user's `~/.ssh/config`, for "import from ssh config",
+//! and the `User` on a host, so a saved server can use a login name the config
+//! already has.
 //!
-//! Only names are read. Connecting to an alias runs `ssh <alias>`, so ssh
-//! itself still applies `HostName`, `User`, `Port`, keys and jump hosts from
-//! the file. Nothing here is executed and nothing is written.
+//! Connecting to an alias still lets ssh apply `HostName`, `Port`, keys and
+//! jump hosts from the file. The login name is resolved separately and passed
+//! with `-l`. Nothing here is executed and nothing is written.
 //!
 //! Rules:
 //! - `Host` lines give aliases. Patterns with `*`, `?` or a leading `!` are
@@ -86,50 +88,57 @@ impl Reader {
                         }
                     }
                 }
-                None => {}
+                Some(Line::User(_) | Line::Match) | None => {}
             }
         }
     }
 
     /// Files an `Include` argument names.
     fn expand(&self, target: &str) -> Vec<PathBuf> {
-        let path = if let Some(rest) = target.strip_prefix("~/") {
-            self.home.join(rest)
-        } else if Path::new(target).is_absolute() {
-            PathBuf::from(target)
-        } else {
-            self.ssh_dir.join(target)
-        };
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            return Vec::new();
-        };
-        if !name.contains(['*', '?']) {
-            return vec![path];
-        }
-        let Some(dir) = path.parent() else {
-            return Vec::new();
-        };
-        let Ok(entries) = fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|candidate| wildcard_match(name, candidate))
-            })
-            .map(|entry| entry.path())
-            .collect();
-        files.sort();
-        files
+        expand_include(&self.home, &self.ssh_dir, target)
     }
+}
+
+/// Files an `Include` argument names.
+fn expand_include(home: &Path, ssh_dir: &Path, target: &str) -> Vec<PathBuf> {
+    let path = if let Some(rest) = target.strip_prefix("~/") {
+        home.join(rest)
+    } else if Path::new(target).is_absolute() {
+        PathBuf::from(target)
+    } else {
+        ssh_dir.join(target)
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    if !name.contains(['*', '?']) {
+        return vec![path];
+    }
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|candidate| wildcard_match(name, candidate))
+        })
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
 }
 
 enum Line {
     Host(Vec<String>),
     Include(Vec<String>),
+    User(String),
+    Match,
 }
 
 fn parse_line(line: &str) -> Option<Line> {
@@ -146,9 +155,158 @@ fn parse_line(line: &str) -> Option<Line> {
         Some(Line::Host(args))
     } else if keyword.eq_ignore_ascii_case("include") {
         Some(Line::Include(args))
+    } else if keyword.eq_ignore_ascii_case("user") {
+        args.into_iter().next().map(Line::User)
+    } else if keyword.eq_ignore_ascii_case("match") {
+        Some(Line::Match)
     } else {
         None
     }
+}
+
+/// `User` for `host` in `<home>/.ssh/config` and its includes.
+///
+/// The first concrete login name that applies wins, which is how OpenSSH
+/// keeps the first value it obtains. A value that expands to the local
+/// account (`%u` and any other `%` token) is skipped. `Match` blocks are
+/// skipped, same as alias import. Nothing is executed and nothing is written.
+pub fn user_for_host(home: &Path, host: &str) -> Option<String> {
+    let host = host.trim().trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    let ssh_dir = home.join(".ssh");
+    let config = ssh_dir.join("config");
+    let mut lookup = UserLookup {
+        home: home.to_path_buf(),
+        ssh_dir,
+        seen_files: HashSet::new(),
+        found: None,
+    };
+    lookup.read_file(&config, 0, host);
+    lookup.found
+}
+
+struct UserLookup {
+    home: PathBuf,
+    ssh_dir: PathBuf,
+    seen_files: HashSet<PathBuf>,
+    found: Option<String>,
+}
+
+enum UserScope {
+    /// Keywords before the first `Host` or `Match` apply to every host.
+    Global,
+    Hosts(Vec<String>),
+    Match,
+}
+
+impl UserLookup {
+    fn read_file(&mut self, path: &Path, depth: usize, host: &str) {
+        if self.found.is_some() || depth > MAX_DEPTH || self.seen_files.len() >= MAX_FILES {
+            return;
+        }
+        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !self.seen_files.insert(key) {
+            return;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            return;
+        };
+        // Each file starts in global scope. `Include`d files are separate
+        // configs with their own `Host` blocks, matching alias import.
+        let mut scope = UserScope::Global;
+        let ssh_dir = self.ssh_dir.clone();
+        let home = self.home.clone();
+        for line in text.lines() {
+            if self.found.is_some() {
+                return;
+            }
+            match parse_line(line) {
+                Some(Line::Host(patterns)) => {
+                    scope = UserScope::Hosts(split_host_patterns(&patterns));
+                }
+                Some(Line::Match) => scope = UserScope::Match,
+                Some(Line::Include(targets)) => {
+                    for target in targets {
+                        for file in expand_include(&home, &ssh_dir, &target) {
+                            self.read_file(&file, depth + 1, host);
+                        }
+                    }
+                }
+                Some(Line::User(value)) => self.consider(&scope, host, &value),
+                None => {}
+            }
+        }
+    }
+
+    fn consider(&mut self, scope: &UserScope, host: &str, value: &str) {
+        if self.found.is_some() {
+            return;
+        }
+        let applies = match scope {
+            UserScope::Match => false,
+            UserScope::Global => true,
+            UserScope::Hosts(patterns) => host_patterns_match(patterns, host),
+        };
+        if applies {
+            if let Some(name) = concrete_login(value) {
+                self.found = Some(name);
+            }
+        }
+    }
+}
+
+/// OpenSSH host patterns are a whitespace-separated list, and each item may
+/// itself be a comma-separated pattern-list.
+fn split_host_patterns(args: &[String]) -> Vec<String> {
+    args.iter()
+        .flat_map(|arg| arg.split(','))
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn host_patterns_match(patterns: &[String], host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let mut matched = false;
+    for pattern in patterns {
+        if let Some(negated) = pattern.strip_prefix('!') {
+            if wildcard_match(&negated.to_ascii_lowercase(), &host) {
+                return false;
+            }
+        } else if wildcard_match(&pattern.to_ascii_lowercase(), &host) {
+            matched = true;
+        }
+    }
+    matched
+}
+
+/// A login name that can be passed as `-l`. Tokens such as `%u` expand to the
+/// account running ssh, so they are not a name this server has of its own.
+fn concrete_login(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with('-')
+        || value.contains('%')
+        || value.contains('@')
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == ';')
+    {
+        return None;
+    }
+    Some(value.to_string())
 }
 
 /// Space-separated arguments. Double quotes group words; a `#` starts a comment.
@@ -199,9 +357,9 @@ fn is_plain_alias(pattern: &str) -> bool {
     !pattern.is_empty()
         && !pattern.starts_with('-')
         && !pattern.starts_with('!')
-        && !pattern.chars().any(|ch| {
-            ch == '*' || ch == '?' || ch == ',' || ch.is_whitespace() || ch.is_control()
-        })
+        && !pattern
+            .chars()
+            .any(|ch| ch == '*' || ch == '?' || ch == ',' || ch.is_whitespace() || ch.is_control())
 }
 
 /// `*` and `?` only, matched against the whole name.
@@ -243,10 +401,8 @@ mod tests {
         fn new(label: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "starhop-sshcfg-{label}-{}-{n}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("starhop-sshcfg-{label}-{}-{n}", std::process::id()));
             fs::create_dir_all(path.join(".ssh")).unwrap();
             Self(path)
         }
@@ -303,7 +459,10 @@ Host work
         home.write(".ssh/three", "Host three\nInclude four\n");
         home.write(".ssh/four", "Host four\nInclude five\n");
         home.write(".ssh/five", "Host five\n");
-        assert_eq!(aliases_in_home(&home.0), vec!["top", "one", "two", "three", "four"]);
+        assert_eq!(
+            aliases_in_home(&home.0),
+            vec!["top", "one", "two", "three", "four"]
+        );
     }
 
     #[test]
@@ -319,5 +478,90 @@ Host work
         assert!(wildcard_match("*", "anything"));
         assert!(!wildcard_match("*.conf", "a.txt"));
         assert!(!wildcard_match("a*b", "a-c"));
+    }
+
+    #[test]
+    fn user_for_host_uses_the_first_matching_login_name() {
+        let home = TempHome::new("user");
+        home.write(
+            ".ssh/config",
+            "\
+Host Work
+  HostName 192.0.2.10
+  User example-user
+Host other
+  User other-user
+Host *.example.com !skip.example.com
+  User wild-user
+Host *
+  User everyone
+",
+        );
+        assert_eq!(
+            user_for_host(&home.0, "work").as_deref(),
+            Some("example-user")
+        );
+        assert_eq!(
+            user_for_host(&home.0, "other").as_deref(),
+            Some("other-user")
+        );
+        assert_eq!(
+            user_for_host(&home.0, "app.example.com").as_deref(),
+            Some("wild-user")
+        );
+        assert_eq!(
+            user_for_host(&home.0, "skip.example.com").as_deref(),
+            Some("everyone")
+        );
+        assert_eq!(
+            user_for_host(&home.0, "unknown").as_deref(),
+            Some("everyone")
+        );
+    }
+
+    #[test]
+    fn user_token_for_the_local_account_is_not_a_login_name() {
+        let home = TempHome::new("token");
+        home.write(
+            ".ssh/config",
+            "\
+Host box
+  User %u
+Host box
+  User example-user
+Match host box
+  User match-user
+",
+        );
+        assert_eq!(
+            user_for_host(&home.0, "box").as_deref(),
+            Some("example-user")
+        );
+        assert!(!user_for_host(&home.0, "box").unwrap().contains('%'));
+    }
+
+    #[test]
+    fn included_file_can_supply_the_login_name() {
+        let home = TempHome::new("user-include");
+        home.write(".ssh/config", "Host main\nInclude conf.d/*.conf\n");
+        home.write(".ssh/conf.d/a.conf", "Host ay\n  User example-user\n");
+        assert_eq!(
+            user_for_host(&home.0, "ay").as_deref(),
+            Some("example-user")
+        );
+        assert_eq!(user_for_host(&home.0, "main"), None);
+    }
+
+    #[test]
+    fn global_user_applies_until_a_host_block() {
+        let home = TempHome::new("global-user");
+        home.write(
+            ".ssh/config",
+            "User example-user\nHost work\n  HostName 192.0.2.10\n",
+        );
+        assert_eq!(
+            user_for_host(&home.0, "work").as_deref(),
+            Some("example-user")
+        );
     }
 }

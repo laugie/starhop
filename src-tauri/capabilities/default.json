@@ -14,6 +14,7 @@
     "allow-auth-set-lock",
     "allow-list-hosts",
     "allow-add-manual-host",
+    "allow-update-manual-host",
     "allow-remove-manual-host",
     "allow-ssh-config-hosts",
     "allow-load-topology",

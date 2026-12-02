@@ -43,8 +43,7 @@ pub fn run() {
             let auth = auth::open_state();
             auth.set_lock_enabled(lock_enabled);
             // Zoom before the first paint. The page applies it again on load.
-            if let (Ok(view), Some(window)) =
-                (hosts.ui_zoom_view(), app.get_webview_window("main"))
+            if let (Ok(view), Some(window)) = (hosts.ui_zoom_view(), app.get_webview_window("main"))
             {
                 if view.percent != 100 {
                     let _ = zoom::apply_zoom(&window, view.percent);
@@ -67,6 +66,7 @@ pub fn run() {
             auth::auth_set_lock,
             hosts::list_hosts,
             hosts::add_manual_host,
+            hosts::update_manual_host,
             hosts::remove_manual_host,
             hosts::ssh_config_hosts,
             topology::load_topology,
