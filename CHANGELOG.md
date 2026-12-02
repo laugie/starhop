@@ -4,6 +4,12 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-02
+
+### Fixed
+
+- A saved server connects with its own SSH login name on macOS and Windows. Set or change that name on the server's row; it is saved and sent on every connect. When the server has no login name of its own, a `User` already in `~/.ssh/config` for that host is used. When both are missing, connecting stops and asks for a login name.
+
 ## [1.1.2] - 2026-11-17
 
 ### Added

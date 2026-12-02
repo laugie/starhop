@@ -195,6 +195,11 @@ impl HostState {
         self.with_store(|store| store.identity_path(id))?
     }
 
+    /// The saved server `id`, including its login name.
+    pub fn manual_host(&self, id: &str) -> Result<Option<ManualHost>, String> {
+        self.with_store(|store| store.get(id))
+    }
+
     fn with_store<T>(&self, f: impl FnOnce(&mut JsonHostStore) -> T) -> Result<T, String> {
         let mut guard = self
             .store
@@ -217,7 +222,7 @@ pub async fn list_hosts(
         let auth = app.state::<crate::auth::AuthState>();
         crate::auth::require_access(&auth, auth.lock_enabled())
     }
-        .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())?;
     let (manuals, notice) = state.with_store(|store| {
         let notice = store.notice().map(ToOwned::to_owned);
         (store.list(), notice)
@@ -250,7 +255,7 @@ pub async fn add_manual_host(
         let auth = app.state::<crate::auth::AuthState>();
         crate::auth::require_access(&auth, auth.lock_enabled())
     }
-        .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())?;
     let mut validated = validate_manual_input(&name, &host, user.as_deref(), port)?;
     validated.key = identity_key
         .map(|text| key::validate_key_text(&text))
@@ -258,6 +263,29 @@ pub async fn add_manual_host(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<HostState>();
         state.with_store(|store| store.add(validated))?
+    })
+    .await
+    .map_err(|_| tr!("保存服务器失败", "Failed to save the server"))?
+}
+
+/// Change the SSH login name of a saved server. An empty name clears it.
+///
+/// The name is stored on that server and used the next time it connects.
+#[tauri::command]
+pub async fn update_manual_host(
+    app: tauri::AppHandle,
+    id: String,
+    user: Option<String>,
+) -> Result<ManualHost, String> {
+    {
+        let auth = app.state::<crate::auth::AuthState>();
+        crate::auth::require_access(&auth, auth.lock_enabled())
+    }
+    .map_err(|err| err.to_string())?;
+    let user = store::normalize_user(user.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<HostState>();
+        state.with_store(|store| store.update_user(&id, user))?
     })
     .await
     .map_err(|_| tr!("保存服务器失败", "Failed to save the server"))?
@@ -273,7 +301,7 @@ pub async fn remove_manual_host(app: tauri::AppHandle, id: String) -> Result<(),
         let auth = app.state::<crate::auth::AuthState>();
         crate::auth::require_access(&auth, auth.lock_enabled())
     }
-        .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<HostState>();
         state.with_store(|store| store.remove(&id))?
@@ -334,4 +362,3 @@ mod tests {
         assert_eq!(directory.presence("100.64.0.2"), AddressPresence::Unknown);
     }
 }
-

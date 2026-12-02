@@ -51,6 +51,11 @@ export function addManualHost(input: NewManualHost): Promise<void> {
   });
 }
 
+/** Save this server's SSH login name. `null` clears it. */
+export function updateManualHost(id: string, user: string | null): Promise<void> {
+  return invoke("update_manual_host", { id, user });
+}
+
 export function removeManualHost(id: string): Promise<void> {
   return invoke("remove_manual_host", { id });
 }

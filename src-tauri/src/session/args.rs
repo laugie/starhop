@@ -1,7 +1,9 @@
 /// Destination of one system ssh session.
 ///
-/// `user` and `port` are optional. Callers that represent a Tailscale-only
-/// row leave `user` empty so the client does not pass `-l`.
+/// `user` and `port` are optional here. A Tailscale-only row leaves `user`
+/// empty so the client does not pass `-l`. A saved server must already have
+/// gone through [`resolve_login_name`]: this builder reads no account name
+/// from the operating system.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
     pub host: String,
@@ -68,7 +70,10 @@ pub fn build_ssh_args_with_key(
         .iter()
         .position(|arg| arg == "--")
         .ok_or_else(|| tr!("ssh 参数缺少 --", "The ssh arguments are missing --"))?;
-    for (offset, arg) in ["-i", path, "-o", "IdentitiesOnly=yes"].into_iter().enumerate() {
+    for (offset, arg) in ["-i", path, "-o", "IdentitiesOnly=yes"]
+        .into_iter()
+        .enumerate()
+    {
         args.insert(dash + offset, arg.to_string());
     }
     Ok(args)
@@ -124,6 +129,46 @@ pub fn build_ssh_args_with_options(options: &SshOptions) -> Result<Vec<String>, 
     args.push("--".to_string());
     args.push(options.host.clone());
     Ok(args)
+}
+
+/// Login name to pass to ssh with `-l`, for one connection.
+///
+/// `saved_user` is the name stored on the manual server. `stored_host_user`
+/// is the `User` from `~/.ssh/config` for the host name that was saved (an
+/// imported alias, for example). `connect_host_user` is the `User` for the
+/// address this connection actually dials. `requested_user` is the name the
+/// page sent with the connection.
+///
+/// A saved server uses those sources in that order. When every one of them is
+/// empty, connecting is an error: the system ssh client would otherwise log
+/// in as whichever account is running the app, which is a different name on
+/// macOS and on Windows. A row that is not a saved server (a Tailscale peer)
+/// returns `None`, and the caller leaves `-l` off so Tailscale SSH still works.
+pub fn resolve_login_name(
+    saved_server: bool,
+    saved_user: Option<&str>,
+    stored_host_user: Option<&str>,
+    connect_host_user: Option<&str>,
+    requested_user: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(user) = concrete_name(saved_user)
+        .or_else(|| concrete_name(stored_host_user))
+        .or_else(|| concrete_name(connect_host_user))
+        .or_else(|| concrete_name(requested_user))
+    {
+        return Ok(Some(user.to_string()));
+    }
+    if saved_server {
+        return Err(tr!(
+            "这台服务器还没有登录用户名。请先填写用户名，再连接。",
+            "This server has no login name yet. Set a user name, then connect."
+        ));
+    }
+    Ok(None)
+}
+
+fn concrete_name(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
 }
 
 fn validate_endpoint_token(value: &str, label: &str) -> Result<(), String> {
@@ -227,7 +272,9 @@ mod tests {
 
     #[test]
     fn imported_key_goes_before_the_host_with_identities_only() {
-        let dir = std::env::temp_dir().join("Application Support").join("starhop");
+        let dir = std::env::temp_dir()
+            .join("Application Support")
+            .join("starhop");
         let key = dir.join("keys").join("manual-1.pem");
         let args =
             build_ssh_args_with_key(&target("2001:db8::5", Some("me"), Some(2222)), Some(&key))
@@ -298,6 +345,66 @@ mod tests {
                 "192.0.2.1",
             ]
         );
+    }
+
+    #[test]
+    fn saved_server_uses_its_own_login_name() {
+        // Stand-ins for the macOS account and the Windows account. They are
+        // not inputs, so a saved server must not come back as either of them.
+        let mac_account = "mac-account";
+        let windows_account = "windows-account";
+        let saved = resolve_login_name(
+            true,
+            Some("example-user"),
+            Some("config-user"),
+            Some("dial-user"),
+            Some(mac_account),
+        )
+        .unwrap();
+        assert_eq!(saved.as_deref(), Some("example-user"));
+        let args = build_ssh_args(&target("192.0.2.10", saved.as_deref(), Some(22))).unwrap();
+        assert_eq!(
+            args,
+            vec!["-t", "-l", "example-user", "-p", "22", "--", "192.0.2.10"]
+        );
+        assert!(!args
+            .iter()
+            .any(|arg| arg == mac_account || arg == windows_account));
+
+        let from_alias =
+            resolve_login_name(true, None, Some(" example-user "), None, None).unwrap();
+        assert_eq!(from_alias.as_deref(), Some("example-user"));
+        let from_dialed =
+            resolve_login_name(true, Some("  "), None, Some("example-user"), None).unwrap();
+        assert_eq!(from_dialed.as_deref(), Some("example-user"));
+        let from_request =
+            resolve_login_name(true, None, None, None, Some("example-user")).unwrap();
+        assert_eq!(from_request.as_deref(), Some("example-user"));
+
+        let missing = resolve_login_name(true, None, Some("   "), None, None).unwrap_err();
+        assert_eq!(
+            missing,
+            "这台服务器还没有登录用户名。请先填写用户名，再连接。"
+        );
+        assert!(!missing.contains(mac_account));
+        assert!(!missing.contains(windows_account));
+        let english = crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            resolve_login_name(true, None, None, None, None).unwrap_err()
+        });
+        assert_eq!(
+            english,
+            "This server has no login name yet. Set a user name, then connect."
+        );
+
+        // Tailscale-only rows still omit -l. Nothing here fills in an account.
+        assert_eq!(
+            resolve_login_name(false, None, None, None, None).unwrap(),
+            None
+        );
+        let peer = build_ssh_args(&target("host-a.example.ts.net", None, None)).unwrap();
+        assert!(!peer
+            .iter()
+            .any(|arg| arg == "-l" || arg == mac_account || arg == windows_account));
     }
 
     #[test]

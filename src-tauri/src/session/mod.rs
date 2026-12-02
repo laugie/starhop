@@ -324,8 +324,16 @@ pub async fn open_session(
         crate::auth::require_access(&auth, auth.lock_enabled())
     }
     .map_err(|err| err.to_string())?;
-    let mut planned =
-        plan_session(&app, host, user, port, manual_id, device_name, connection_name).await?;
+    let mut planned = plan_session(
+        &app,
+        host,
+        user,
+        port,
+        manual_id,
+        device_name,
+        connection_name,
+    )
+    .await?;
     let args = std::mem::take(&mut planned.args);
     let mut temp_file = planned.temp_file.take();
     let relay_ends = planned.relay.take();
@@ -422,6 +430,10 @@ pub async fn open_session(
 /// imported key, if any, is looked up in the store by that id and passed with
 /// `-i`; the page never sends a key path. An unknown id is an error rather
 /// than a silent connect without the key.
+///
+/// A saved server's login name comes from the store, then from `User` in
+/// `~/.ssh/config`, then from the name on this request. The local account is
+/// not a source. A Tailscale-only row (no `manual_id`) still omits `-l`.
 pub(crate) async fn plan_session(
     app: &tauri::AppHandle,
     host: Option<String>,
@@ -447,24 +459,73 @@ pub(crate) async fn plan_session(
         .map_err(|_| tr!("读取拓扑配置失败", "Failed to read the topology config"))?;
     }
     let host = host.ok_or_else(|| tr!("主机不能为空", "Host is required"))?;
-    let identity = match manual_id.filter(|id| !id.is_empty()) {
-        Some(id) => {
-            let app_for_key = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                app_for_key
-                    .state::<crate::hosts::HostState>()
-                    .identity_path(&id)
-            })
-            .await
-            .map_err(|_| tr!("读取密钥文件失败", "Failed to read the key file"))??
-        }
-        None => None,
-    };
+    let app_for_plan = app.clone();
+    let host_for_plan = host.clone();
+    let (user, identity) = tauri::async_runtime::spawn_blocking(move || {
+        login_for_direct_host(&app_for_plan, &host_for_plan, user, manual_id)
+    })
+    .await
+    .map_err(|_| tr!("读取服务器失败", "Failed to read the server"))??;
     Ok(crate::topology::SessionPlan {
         args: build_ssh_args_with_key(&SshTarget { host, user, port }, identity.as_deref())?,
         temp_file: None,
         relay: None,
     })
+}
+
+/// Login name and imported key for a host that is not a topology device.
+///
+/// Disk reads stay in this blocking function. The store lock is not held
+/// while `~/.ssh/config` is read.
+fn login_for_direct_host(
+    app: &tauri::AppHandle,
+    connect_host: &str,
+    requested: Option<String>,
+    manual_id: Option<String>,
+) -> Result<(Option<String>, Option<std::path::PathBuf>), String> {
+    let Some(id) = manual_id.filter(|id| !id.is_empty()) else {
+        let requested = requested.and_then(|value| {
+            let trimmed = value.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        return Ok((requested, None));
+    };
+    let state = app.state::<crate::hosts::HostState>();
+    let identity = state.identity_path(&id)?;
+    let stored = state
+        .manual_host(&id)?
+        .ok_or_else(|| tr!("未找到该服务器", "Server not found"))?;
+    let saved_blank = stored
+        .user
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    let (stored_host_user, connect_host_user) = if saved_blank {
+        let stored_host_user = config_user(app, &stored.host);
+        let connect_host_user = if stored_host_user.is_none() && stored.host != connect_host {
+            // A Tailscale merge dials the MagicDNS name, which no longer
+            // matches `Host <alias>` in ssh config. The saved host is that alias.
+            config_user(app, connect_host)
+        } else {
+            None
+        };
+        (stored_host_user, connect_host_user)
+    } else {
+        (None, None)
+    };
+    let login = args::resolve_login_name(
+        true,
+        stored.user.as_deref(),
+        stored_host_user.as_deref(),
+        connect_host_user.as_deref(),
+        requested.as_deref(),
+    )?;
+    Ok((login, identity))
+}
+
+fn config_user(app: &tauri::AppHandle, host: &str) -> Option<String> {
+    let home = app.path().home_dir().ok()?;
+    crate::hosts::ssh_config::user_for_host(&home, host)
 }
 
 /// Write raw input to the session. The bytes are not stored.
