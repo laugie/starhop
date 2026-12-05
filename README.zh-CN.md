@@ -4,7 +4,7 @@
 
 （原名 my-terminal。1.0.9 起改名为 Starhop，旧版本的配置和登录口令会自动迁移，见[改名迁移](#改名迁移)。）
 
-Starhop 是一个轻量 SSH 客户端，支持 macOS 和 Windows。基于 Tauri 2 + xterm.js，调用系统自带的 ssh，所以 `~/.ssh/config`、密钥、ssh-agent 和 Tailscale SSH 都和在普通终端里一样可用；配合 Tailscale SSH 点击即连。应用不保存 SSH 密码。
+Starhop 是一个轻量 SSH 客户端，支持 macOS 和 Windows。首页是一张 3D 设备地图（也可以换成 2D 图），本机 Tailscale 已登录时会发现 tailnet 里的其他设备，同一个窗口里用 SFTP 传文件。基于 Tauri 2、xterm.js 和 Rust，调用系统自带的 ssh，所以 `~/.ssh/config`、密钥、ssh-agent 和 Tailscale SSH 都和在普通终端里一样可用。应用不保存 SSH 密码。技术栈、目录结构和从源码构建见[英文 README](README.md)。
 
 界面有英文和简体中文，默认跟随系统语言，见[界面语言](#界面语言)。登录锁和远端 Shell 美化是附加功能，默认关闭。
 
@@ -14,10 +14,10 @@ Starhop 是一个轻量 SSH 客户端，支持 macOS 和 Windows。基于 Tauri 
 
 ## 下载安装
 
-到 [Releases 页面](https://github.com/laugie/starhop/releases/latest) 下载：
+当前版本是 [v1.1.3](https://github.com/laugie/starhop/releases/tag/v1.1.3)，也可以到 [Releases 页面](https://github.com/laugie/starhop/releases/latest) 下载最新版：
 
-- macOS 11 及以上，Apple 芯片（M1 及以后）：`Starhop_<版本>_aarch64.dmg`
-- Windows 10/11，64 位：`Starhop_<版本>_x64-setup.exe`
+- macOS 11 及以上，Apple 芯片（M1 及以后）：[Starhop_1.1.3_aarch64.dmg](https://github.com/laugie/starhop/releases/download/v1.1.3/Starhop_1.1.3_aarch64.dmg)
+- Windows 10/11，64 位：[Starhop_1.1.3_x64-setup.exe](https://github.com/laugie/starhop/releases/download/v1.1.3/Starhop_1.1.3_x64-setup.exe)
 
 Intel 芯片的 Mac 暂时没有安装包，请按下面的步骤从源码构建。
 
@@ -237,3 +237,13 @@ ssh 以 255 退出时，终端末尾追加一行提示：跳板机出错、目�
 - 登录口令：第一次读取时，如果系统凭据库里没有 `starhop` 条目而有 `my-terminal` 条目，就复制到 `starhop`，复制成功后删掉旧条目。用原来的用户名和口令登录即可。macOS 可能会弹窗询问是否允许 Starhop 访问钥匙串里的旧条目，选「允许」。
 - 安装包：新名字的应用会作为另一个应用安装（macOS 是 `Starhop.app`，Windows 是新的「Starhop」）。确认新应用能用之后，再卸载旧的 my-terminal。
 - 远端 Shell 美化在服务器上用的目录和标记暂时不变（`~/.my-terminal`、`# >>> my-terminal shell colors >>>`）。
+
+## 用 Grok 开发
+
+Starhop 由 Grok Bot 和 Grok Build 云端编程代理一起开发。GitHub Releases 上的安装包由 GitHub Actions CI 从打了标签的源码构建。
+
+## 许可证
+
+Starhop 以 [Apache-2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 双许可发布，你可以任选其一。GitHub 上显示的许可证是 Apache-2.0。第三方组件见 [docs/THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md)。
+
+Starhop 与 Tailscale Inc. 没有关联。
