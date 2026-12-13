@@ -4,6 +4,13 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-13
+
+### Changed
+
+- Scrolling back through long output (for example from Claude Code, Codex or other agents) is much smoother. Session tabs draw with WebGL instead of rebuilding the page for every visible line, and fall back to the previous renderer when WebGL is not available. The six most recently shown tabs keep WebGL.
+- A notched mouse wheel now scrolls with a short animation instead of jumping several lines at once. Trackpad scrolling is unchanged. Option/Alt + wheel scrolls five times as far.
+
 ## [1.1.3] - 2026-12-02
 
 ### Fixed

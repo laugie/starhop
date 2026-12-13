@@ -46,6 +46,8 @@
     "src/login-name.test.ts",
     "src/key-import.test.ts",
     "src/welcome.test.ts",
-    "src/i18n.test.ts"
+    "src/i18n.test.ts",
+    "src/terminal-render.ts",
+    "src/terminal-render.test.ts"
   ]
 }
