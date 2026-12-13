@@ -58,6 +58,7 @@ try {
     path.join(outDir, "key-import.test.js"),
     path.join(outDir, "welcome.test.js"),
     path.join(outDir, "i18n.test.js"),
+    path.join(outDir, "terminal-render.test.js"),
   ]);
 } finally {
   await rm(outDir, { recursive: true, force: true });

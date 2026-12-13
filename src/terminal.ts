@@ -1,4 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { fontOf, themeOf, type FontChoice, type ThemeChoice } from "./appearance.ts";
@@ -26,6 +27,7 @@ import { shortcutAction, type ShortcutAction } from "./tabs.ts";
 import { terminalKey } from "./terminal-keys.ts";
 import { openTopologyDevice } from "./topology.ts";
 import { t } from "./locales/terminal.ts";
+import { GpuSlots, TERMINAL_SCROLL_OPTIONS, wheelSmoothDuration } from "./terminal-render.ts";
 import { splitWriteChunks } from "./write-chunks.ts";
 import { WriteQueue } from "./write-queue.ts";
 
@@ -50,6 +52,8 @@ interface Session {
   error: string;
   term: Terminal;
   fit: FitAddon;
+  /** Set while the tab draws with WebGL; otherwise xterm's DOM renderer is used. */
+  webgl: WebglAddon | null;
   view: HTMLElement;
   reapTimer: number;
   discarded: boolean;
@@ -89,6 +93,7 @@ export function mountTerminal(
   let resizeFrame = 0;
   let theme = themeOf(undefined);
   let font = fontOf(undefined);
+  const gpu = new GpuSlots();
   paintBackground();
 
   const observer = new ResizeObserver(() => {
@@ -136,7 +141,7 @@ export function mountTerminal(
       fontSize: 14,
       lineHeight: 1.15,
       cursorBlink: true,
-      scrollback: 5000,
+      ...TERMINAL_SCROLL_OPTIONS,
       theme: { ...theme.palette },
       minimumContrastRatio: theme.minimumContrastRatio ?? 1,
       // Windows uses right-click for copy and paste, so it must not select a word first.
@@ -158,6 +163,7 @@ export function mountTerminal(
       error: "",
       term,
       fit,
+      webgl: null,
       view,
       reapTimer: 0,
       discarded: false,
@@ -225,6 +231,14 @@ export function mountTerminal(
         true,
       );
     }
+    // A notched mouse wheel is animated; trackpad steps go straight through.
+    term.attachCustomWheelEventHandler((event) => {
+      const duration = wheelSmoothDuration(event as WheelEvent & { wheelDeltaY?: number });
+      if (term.options.smoothScrollDuration !== duration) {
+        term.options.smoothScrollDuration = duration;
+      }
+      return true;
+    });
     term.open(view);
     return session;
   }
@@ -362,6 +376,8 @@ export function mountTerminal(
     session.queue.invalidate();
     session.pendingWrites = [];
     window.clearTimeout(session.reapTimer);
+    gpu.drop(key);
+    session.webgl = null;
     session.term.dispose();
     session.view.remove();
     sessions.delete(key);
@@ -386,11 +402,77 @@ export function mountTerminal(
     }
     stack.classList.toggle("has-tabs", shown);
     const session = key ? sessions.get(key) : undefined;
+    if (session && shown) {
+      useGpu(session);
+    }
     sessionError.textContent = session?.error ?? "";
     hooks.onChange();
     scheduleFit();
     if (session && session.phase !== "ended" && session.phase !== "failed") {
       session.term.focus();
+    }
+  }
+
+  /**
+   * Draw `session` with WebGL. Scrolling a long buffer then repaints from a
+   * glyph texture instead of rebuilding every row's HTML. The oldest tabs
+   * past the limit go back to the DOM renderer.
+   */
+  function useGpu(session: Session): void {
+    if (!gpu.enabled) {
+      return;
+    }
+    for (const key of gpu.use(session.key)) {
+      const other = sessions.get(key);
+      if (other) {
+        dropGpu(other);
+      }
+    }
+    if (session.webgl) {
+      return;
+    }
+    let addon: WebglAddon | null = null;
+    try {
+      addon = new WebglAddon();
+      session.term.loadAddon(addon);
+    } catch {
+      // No WebGL2 in this webview: the DOM renderer keeps working.
+      try {
+        addon?.dispose();
+      } catch {
+        // Nothing was set up to tear down.
+      }
+      failGpu(session);
+      return;
+    }
+    session.webgl = addon;
+    addon.onContextLoss(() => {
+      if (session.webgl === addon) {
+        failGpu(session);
+      }
+    });
+  }
+
+  function failGpu(session: Session): void {
+    for (const key of gpu.fail(session.key)) {
+      const other = sessions.get(key);
+      if (other) {
+        dropGpu(other);
+      }
+    }
+    dropGpu(session);
+  }
+
+  function dropGpu(session: Session): void {
+    const addon = session.webgl;
+    session.webgl = null;
+    if (!addon) {
+      return;
+    }
+    try {
+      addon.dispose();
+    } catch {
+      // A lost context can throw while it is torn down.
     }
   }
 
@@ -621,6 +703,8 @@ export function mountTerminal(
       session.term.options.minimumContrastRatio = theme.minimumContrastRatio ?? 1;
       // A new family changes the cell size, so rows and columns follow.
       session.term.options.fontFamily = font.stack;
+      // Glyphs drawn before the font finished loading stay in the texture.
+      session.webgl?.clearTextureAtlas();
     }
     refit();
   }
